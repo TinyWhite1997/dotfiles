@@ -22,7 +22,7 @@ The install configurations link each file into Pi's global extension directory i
 | `.\install.personal.ps1` / `.\install.work.ps1` | `~/.pi/agent/extensions/` |
 | `./install.msys2` | `D:/.pi/agent/extensions/` |
 
-The installer runs `npm install` in Pi's extension directory for extension runtime dependencies. After installation, restart Pi or run `/reload` in an active Pi session.
+The installer runs `npm install` in the source extension directory so dependencies resolve beside the symlink targets. After installation, restart Pi or run `/reload` in an active Pi session.
 
 ## Work / personal guidance and Hindsight
 
