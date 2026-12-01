@@ -200,6 +200,7 @@ test("Agency automatic startup and finish-pr lifecycle", async (t) => {
     const r = await runtime(t);
     assert.equal(r.probes.length, 1);
     assert.ok(r.tools.has("agency_call_tool"));
+    assert.deepEqual(r.tools.get("agency_call_tool").parameters, { type: "object", properties: {} });
     assert.match((await r.ready()).systemPrompt, /^base\n\n## Agency/);
     await r.commands.get("agency-status").handler("", r.ctx);
     assert.match(r.notices.at(-1).message, /Gateway is connected/);
