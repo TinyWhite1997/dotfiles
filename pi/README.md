@@ -24,17 +24,15 @@ The install configurations link each file into Pi's global extension directory i
 
 The installer runs `npm install` in the source extension directory so dependencies resolve beside the symlink targets. After installation, restart Pi or run `/reload` in an active Pi session.
 
-## Work / personal guidance and Hindsight
+## Work / personal guidance
 
 Windows has two explicit [profile installers](../INSTALL.md). Dotbot symlinks
 `instructions/work.md` or `instructions/personal.md` as user guidance for
 Pi and Copilot; source edits need no reinstall, only a client reload.
-Hindsight is temporarily disabled: neither profile installs its runtime or checks the tunnel.
-Both remove only this adapter's MCP registrations from Pi, Copilot, Claude Code,
-Codex and legacy Cursor settings, preserving unrelated servers, credentials and memory data.
-The adapter code remains in `hindsight/` for later use. Use `-AgentsOnly` to switch without reinstalling
-common dotfiles. Other platforms default to personal guidance;
-`DOTFILES_PROFILE=work ./install` selects work guidance without registering MCPs.
+Use `-AgentsOnly` to switch without reinstalling common dotfiles.
+Other platforms default to personal guidance;
+`DOTFILES_PROFILE=work ./install` selects work guidance. The profile installers
+do not change MCP settings.
 
 ## Neovim prompt editor
 
