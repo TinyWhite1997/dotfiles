@@ -7,7 +7,7 @@ This directory contains the Pi extensions managed by Dotbot.
 - `agency-mcp.ts` — automatic Agency MCP Gateway integration when the CLI is available
 - `claude-statusline.ts`
 - `copilot-web-search.ts` (`web_search` via Copilot plus a direct, SSRF-guarded, token-efficient `web_fetch`)
-- `herdr-agent-name.ts` (inside Herdr, uses `github-copilot/gpt-5.6-luna` to derive a unique live-agent name from the session's first prompt)
+- `herdr-agent-name.ts` (inside Herdr App/Core, uses `github-copilot/gpt-5.6-luna` to derive a task name from the session's first prompt, then applies it to the Core terminal title shown by the App)
 - `lazygit.ts` (`/lazygit` temporarily opens lazygit in the current directory, then returns to the same Pi session)
 - `neovim.ts` (`Ctrl+G` edits the current prompt in Neovim, using a Herdr popup when available)
 - `yazi.ts` (`/yazi` opens Yazi and follows the selected directory like the shell `y` wrapper)
@@ -22,19 +22,17 @@ The install configurations link each file into Pi's global extension directory i
 | `.\install.personal.ps1` / `.\install.work.ps1` | `~/.pi/agent/extensions/` |
 | `./install.msys2` | `D:/.pi/agent/extensions/` |
 
-The installer runs `npm install` in Pi's extension directory for extension runtime dependencies. After installation, restart Pi or run `/reload` in an active Pi session.
+The installer runs `npm install` in the source extension directory so dependencies resolve beside the symlink targets. After installation, restart Pi or run `/reload` in an active Pi session.
 
-## Work / personal guidance and Hindsight
+## Work / personal guidance
 
 Windows has two explicit [profile installers](../INSTALL.md). Dotbot symlinks
 `instructions/work.md` or `instructions/personal.md` as user guidance for
 Pi and Copilot; source edits need no reinstall, only a client reload.
-Hindsight is temporarily disabled: neither profile installs its runtime or checks the tunnel.
-Both remove only this adapter's MCP registrations from Pi, Copilot, Claude Code,
-Codex and legacy Cursor settings, preserving unrelated servers, credentials and memory data.
-The adapter code remains in `hindsight/` for later use. Use `-AgentsOnly` to switch without reinstalling
-common dotfiles. Other platforms default to personal guidance;
-`DOTFILES_PROFILE=work ./install` selects work guidance without registering MCPs.
+Use `-AgentsOnly` to switch without reinstalling common dotfiles.
+Other platforms default to personal guidance;
+`DOTFILES_PROFILE=work ./install` selects work guidance. The profile installers
+do not change MCP settings.
 
 ## Neovim prompt editor
 
@@ -155,8 +153,12 @@ Keep goal ownership in the parent session. Do not resume its goal in workers or
 enable automatic single-goal selection. Use fresh task-scoped children rather
 than forks inheriting an active goal transcript until that path is verified.
 
-`herdr-agent-name.ts` skips `PI_SUBAGENT_CHILD=1` children so they do not rename
-inherited parent panes.
+`herdr-agent-name.ts` uses `HC_TERMINAL_ID` to store the generated name in the
+Core label `herdr.pi.agent_name` and updates Pi's terminal title, which the App's
+agent view uses for each terminal. This avoids the shared App tab name, so agents
+in different panes remain distinguishable. Resumed sessions restore the stored
+name; `/new` and quitting clear it. The extension skips `PI_SUBAGENT_CHILD=1`
+children so they do not rename an inherited parent terminal.
 
 ## Agency MCP (automatic)
 

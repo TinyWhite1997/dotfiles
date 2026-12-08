@@ -51,7 +51,12 @@ function cleanEnvironment(): Record<string, string> {
 
 function toolSchema(tool: McpTool): TSchema {
   // Agency remains the source of truth for runtime argument validation.
-  return Type.Unsafe(tool.inputSchema) as TSchema;
+  // Gemini rejects object schemas without a properties map.
+  const schema =
+    tool.inputSchema.properties === undefined
+      ? { ...tool.inputSchema, properties: {} }
+      : tool.inputSchema;
+  return Type.Unsafe(schema) as TSchema;
 }
 
 function stringifyContent(item: McpContent): string | undefined {

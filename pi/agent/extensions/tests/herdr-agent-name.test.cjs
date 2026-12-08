@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const { registerHooks } = require("node:module");
 const { test } = require("node:test");
 
-// Run the real extension with only the model and Herdr commands stubbed.
-test("Herdr tab naming lifecycle", { timeout: 5000 }, async (t) => {
+// Run the real extension with only the naming model stubbed.
+test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
   const originalEnv = { ...process.env };
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -12,7 +12,7 @@ test("Herdr tab naming lifecycle", { timeout: 5000 }, async (t) => {
           export const retryAssistantCall = (call) => call();
           export const uuidv7 = () => "naming-request";
           export const complete = async () => ({
-            stopReason: "stop", content: [{ type: "text", text: "fix-tab-name" }],
+            stopReason: "stop", content: [{ type: "text", text: "fix-agent-name" }],
           });
         `;
         return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
@@ -25,170 +25,196 @@ test("Herdr tab naming lifecycle", { timeout: 5000 }, async (t) => {
     process.env = originalEnv;
   });
   const initialize = (await import("../herdr-agent-name.ts")).default;
-  const listTabs = ["tab", "list"];
-  const resetTab = ["tab", "rename", "w1:t1", "2"];
-  // Position is neither the opaque ID nor number, and excludes other workspaces.
-  const tabOrder = [
-    { tab_id: "w9:t1", workspace_id: "w9", number: 1, focused: true },
-    { tab_id: "w1:t9", workspace_id: "w1", number: 9 },
-    { tab_id: "w1:t1", workspace_id: "w1", number: 25 },
-    { tab_id: "w1:tZ", workspace_id: "w1", number: 40 },
-  ];
-  const resetAgent = ["agent", "rename", "w1:p1", "pi"];
   const success = { code: 0, stdout: "", stderr: "" };
+  const clearName = ["label", "t3", "herdr.pi.agent_name="];
+  const setName = ["label", "t3", "herdr.pi.agent_name=fix-agent-name"];
 
-  function setup({ env = {}, branch = [], tabs = tabOrder, exec } = {}) {
+  function setup({ env = {}, branch = [], mode = "tui", storedName, exec } = {}) {
     process.env = {
       ...originalEnv,
-      HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", HERDR_TAB_ID: "w1:t1",
-      PI_SESSION_ID: "test-session", PI_SUBAGENT_CHILD: "0", PI_FABRIC_PARENT_RUN: "",
+      HC_TERMINAL_ID: "t3",
+      PI_SUBAGENT_CHILD: "0",
       ...env,
     };
     const events = new Map();
     const calls = [];
+    const titles = [];
+    const notifications = [];
     const named = Promise.withResolvers();
     const ctx = {
+      cwd: "C:\\src\\dotfiles",
+      mode,
       sessionManager: { getBranch: () => branch },
       modelRegistry: {
         find: () => ({}),
         getProviderAuth: async () => ({ auth: { apiKey: "test-key" } }),
       },
-      ui: { setStatus() {}, notify: (message) => named.resolve(message) },
+      ui: {
+        setStatus() {},
+        setTitle: (title) => titles.push(title),
+        notify: (message) => {
+          notifications.push(message);
+          named.resolve(message);
+        },
+      },
     };
     initialize({
       on: (event, handler) => events.set(event, handler),
       exec: async (command, args, options) => {
-        assert.equal(command, "herdr");
+        assert.equal(command, "hc");
         calls.push(args);
         const result = await exec?.(args, options);
         if (result) return result;
-        if (args[0] === "tab" && args[1] === "list") {
-          return { ...success, stdout: JSON.stringify({ result: { tabs } }) };
-        }
-        if (args[0] === "agent" && args[1] === "list") {
-          return { ...success, stdout: JSON.stringify({ result: { agents: [{
-            pane_id: "w1:p1", name: "pi", agent_session: { value: "test-session" },
-          }] } }) };
+        if (args[0] === "get") {
+          return {
+            ...success,
+            stdout: JSON.stringify({ labels: storedName ? { "herdr.pi.agent_name": storedName } : {} }),
+          };
         }
         return success;
       },
     });
     return {
-      calls, named: named.promise,
-      emit: (event, reason) => events.get(event)?.({ reason, prompt: "Fix tab naming" }, ctx),
+      calls,
+      titles,
+      notifications,
+      named: named.promise,
+      emit: (event, reason, eventOverrides = {}) => events.get(event)?.({
+        reason,
+        messageType: "user",
+        prompt: "Fix agent naming",
+        ...eventOverrides,
+      }, ctx),
     };
   }
 
-  await t.test("new restores the tab position, resets the agent, and names only the first prompt", async () => {
+  await t.test("new clears the Core name, restores Pi's title, and names only the first user prompt", async () => {
     const h = setup();
     await h.emit("session_start", "new");
-    assert.deepEqual(h.calls, [listTabs, resetTab, resetAgent]);
+    assert.deepEqual(h.calls, [clearName]);
+    assert.deepEqual(h.titles, ["π - dotfiles"]);
+
     await h.emit("before_agent_start");
-    assert.match(await h.named, /renamed to fix-tab-name/);
-    assert.deepEqual(h.calls.at(-1), ["tab", "rename", "w1:t1", "fix-tab-name"]);
+    assert.match(await h.named, /renamed to fix-agent-name/);
+    assert.deepEqual(h.calls.at(-1), setName);
+    assert.deepEqual(h.titles, ["π - dotfiles", "fix-agent-name"]);
+
     const count = h.calls.length;
     await h.emit("before_agent_start");
     assert.equal(h.calls.length, count);
   });
 
-  await t.test("quit restores only the tab position and is idempotent", async () => {
+  await t.test("resume restores the stored Core name", async () => {
+    const h = setup({
+      branch: [{ type: "message", message: { role: "user" } }],
+      storedName: "existing-task",
+    });
+    await h.emit("session_start", "resume");
+    assert.deepEqual(h.calls, [["get", "t3", "--json"]]);
+    assert.deepEqual(h.titles, ["existing-task"]);
+    await h.emit("before_agent_start");
+    assert.deepEqual(h.calls, [["get", "t3", "--json"]]);
+  });
+
+  await t.test("a fresh startup clears a stale Core name", async () => {
+    const h = setup({ storedName: "old-task" });
+    await h.emit("session_start", "startup");
+    assert.deepEqual(h.calls, [clearName]);
+    assert.deepEqual(h.titles, ["π - dotfiles"]);
+  });
+
+  await t.test("custom turns do not consume the first user prompt", async () => {
     const h = setup();
-    await h.emit("session_shutdown", "quit");
-    await h.emit("session_shutdown", "quit");
-    assert.deepEqual(h.calls, [listTabs, resetTab, listTabs, resetTab]);
+    await h.emit("session_start", "startup");
+    await h.emit("before_agent_start", undefined, { messageType: "custom", prompt: undefined });
+    assert.deepEqual(h.calls, [clearName]);
+    await h.emit("before_agent_start");
+    assert.match(await h.named, /renamed to fix-agent-name/);
+    assert.deepEqual(h.calls.at(-1), setName);
   });
 
-  await t.test("new with seeded messages still restores the tab position", async () => {
-    const h = setup({ branch: [{ type: "message", message: { role: "user" } }] });
-    await h.emit("session_start", "new");
-    assert.deepEqual(h.calls, [listTabs, resetTab]);
+  await t.test("quit clears the stored Core name", async () => {
+    const h = setup();
+    await h.emit("session_start", "startup");
+    await h.emit("session_shutdown", "quit");
+    assert.deepEqual(h.calls, [clearName, clearName]);
   });
 
-  await t.test("startup, reload, resume, and fork preserve the label", async () => {
-    for (const reason of ["startup", "reload", "resume", "fork"]) {
-      const h = setup();
-      if (reason !== "startup") await h.emit("session_shutdown", reason);
+  await t.test("reload, resume, and fork do not clear the stored name", async () => {
+    for (const reason of ["reload", "resume", "fork"]) {
+      const h = setup({
+        branch: [{ type: "message", message: { role: "user" } }],
+        storedName: "existing-task",
+      });
       await h.emit("session_start", reason);
-      assert.deepEqual(h.calls, [], reason);
+      await h.emit("session_shutdown", reason);
+      assert.deepEqual(h.calls, [["get", "t3", "--json"]], reason);
     }
   });
 
-  await t.test("outside Herdr, missing tab, and child sessions do not rename", async () => {
-    for (const env of [
-      { HERDR_ENV: "0" }, { HERDR_TAB_ID: "" },
-      { PI_SUBAGENT_CHILD: "1" }, { PI_FABRIC_PARENT_RUN: "parent-run" },
+  await t.test("outside Core, headless, and child sessions never change the terminal", async () => {
+    for (const options of [
+      { env: { HC_TERMINAL_ID: "" } },
+      { env: { PI_SUBAGENT_CHILD: "1" } },
+      { mode: "text" },
     ]) {
-      const h = setup({ env });
-      await h.emit("session_start", "new");
+      const h = setup(options);
+      await h.emit("session_start", "startup");
       await h.emit("before_agent_start");
       await h.emit("session_shutdown", "quit");
       assert.deepEqual(h.calls, []);
+      assert.deepEqual(h.titles, []);
     }
   });
 
-  await t.test("agent name conflict preserves the numeric tab label and falls back to clear", async () => {
-    const h = setup({ exec: (args) => args[3] === "pi" ? { ...success, code: 1 } : undefined });
-    await h.emit("session_start", "new");
-    assert.deepEqual(h.calls, [listTabs, resetTab, resetAgent, ["agent", "rename", "w1:p1", "--clear"]]);
+  await t.test("Core lookup and label errors are surfaced", async () => {
+    const lookup = setup({
+      branch: [{ type: "message", message: { role: "user" } }],
+      exec: (args) => args[0] === "get"
+        ? { ...success, code: 1, stderr: "terminal unavailable" }
+        : undefined,
+    });
+    await assert.rejects(lookup.emit("session_start", "resume"), /terminal unavailable/);
+
+    const label = setup({
+      exec: (args) => args[0] === "label" && args[2].endsWith("fix-agent-name")
+        ? { ...success, code: 1, stderr: "label unavailable" }
+        : undefined,
+    });
+    await label.emit("session_start", "startup");
+    await label.emit("before_agent_start");
+    assert.match(await label.named, /label unavailable/);
+    assert.deepEqual(label.titles, ["π - dotfiles"]);
   });
 
-  await t.test("tab list and reset errors are surfaced", async () => {
-    for (const command of ["list", "rename"]) {
-      const h = setup({ exec: (args) => args[1] === command
-        ? { ...success, code: 1, stderr: "tab unavailable" } : undefined });
-      await assert.rejects(h.emit("session_shutdown", "quit"), /tab unavailable/);
-      if (command === "list") assert.deepEqual(h.calls, [listTabs]);
-    }
+  await t.test("invalid Core JSON is surfaced", async () => {
+    const h = setup({
+      branch: [{ type: "message", message: { role: "user" } }],
+      exec: (args) => args[0] === "get" ? { ...success, stdout: "not JSON" } : undefined,
+    });
+    await assert.rejects(h.emit("session_start", "resume"), /invalid JSON/);
   });
 
-  await t.test("position is recomputed after another tab closes", async () => {
-    const tabs = [...tabOrder];
-    const h = setup({ tabs });
-    await h.emit("session_shutdown", "quit");
-    assert.deepEqual(h.calls.at(-1), resetTab);
-    tabs.splice(1, 1);
-    await h.emit("session_shutdown", "quit");
-    assert.deepEqual(h.calls.at(-1), ["tab", "rename", "w1:t1", "1"]);
-  });
-
-  await t.test("invalid lists or a missing current tab never rename anything", async () => {
-    for (const stdout of ["not JSON", "{}", JSON.stringify({ result: { tabs: [null] } }),
-      JSON.stringify({ result: { tabs: [] } })]) {
-      const h = setup({ exec: () => ({ ...success, stdout }) });
-      await assert.rejects(h.emit("session_shutdown", "quit"));
-      assert.deepEqual(h.calls, [listTabs]);
-    }
-  });
-
-  for (const reason of ["quit", "new"]) {
-    for (const stage of ["agent", "tab"]) {
-      await t.test(`${reason} waits for an in-flight ${stage} rename before restoring the number`, async () => {
-        const started = Promise.withResolvers();
-        const release = Promise.withResolvers();
-        const h = setup({
-          exec: async (args, options) => {
-            if (args[0] === stage && args[1] === "rename" && args[3] === "fix-tab-name") {
-              started.resolve(options.signal);
-              await release.promise; // Simulate a command completing despite cancellation.
-            }
-          },
-        });
-        await h.emit("session_start", "startup");
-        await h.emit("before_agent_start");
-        const signal = await started.promise;
-        const stopping = h.emit("session_shutdown", reason);
-        assert.equal(signal.aborted, true);
-        assert.equal(h.calls.some((args) => args[0] === "tab" && args[3] === "2"), false);
-        release.resolve();
-        await stopping;
-        const replacement = reason === "new" ? setup() : h;
-        if (reason === "new") await replacement.emit("session_start", "new");
-        const calls = reason === "new" ? [...h.calls, ...replacement.calls] : h.calls;
-        assert.deepEqual(calls.filter((args) => args[0] === "tab").at(-1), resetTab);
-        if (stage === "agent") {
-          assert.equal(calls.some((args) => args[0] === "tab" && args[3] === "fix-tab-name"), false);
+  await t.test("quit waits for an in-flight label update before clearing the name", async () => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const h = setup({
+      exec: async (args, options) => {
+        if (args[0] === "label" && args[2].endsWith("fix-agent-name")) {
+          started.resolve(options.signal);
+          await release.promise; // Simulate a command completing despite cancellation.
         }
-      });
-    }
-  }
+      },
+    });
+    await h.emit("session_start", "startup");
+    await h.emit("before_agent_start");
+    const signal = await started.promise;
+    const stopping = h.emit("session_shutdown", "quit");
+    assert.equal(signal.aborted, true);
+    assert.equal(h.calls.filter((args) => args[0] === "label").length, 2);
+    release.resolve();
+    await stopping;
+    assert.deepEqual(h.calls.at(-1), clearName);
+    assert.equal(h.titles.includes("fix-agent-name"), false);
+  });
 });
