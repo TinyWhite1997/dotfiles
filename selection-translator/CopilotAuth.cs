@@ -26,10 +26,22 @@ namespace SelectionTranslator
                     var errors = process.StandardError.ReadToEndAsync();
                     await Task.Run(() => process.WaitForExit()).ConfigureAwait(false);
                     string token = (await output.ConfigureAwait(false)).Trim();
-                    await errors.ConfigureAwait(false);
+                    string errorCode = (await errors.ConfigureAwait(false)).Trim();
                     cancellation.ThrowIfCancellationRequested();
                     if (process.ExitCode != 0 || String.IsNullOrWhiteSpace(token))
-                        throw new InvalidOperationException("无法读取 Copilot CLI 登录。请确认已登录，且 CLI 原生运行时与 Node.js 架构匹配。");
+                    {
+                        string message;
+                        switch (errorCode)
+                        {
+                            case "AUTH_RUNTIME_LOAD_FAILED": message = "无法加载 Copilot CLI 原生运行时，请检查运行时路径及其与 Node.js 的架构是否匹配。"; break;
+                            case "AUTH_API_UNSUPPORTED": message = "当前 Copilot CLI 的登录接口不受支持，请更新划词翻译工具。"; break;
+                            case "AUTH_LOGIN_REQUIRED": message = "未找到 Copilot CLI 登录，请先在 CLI 中登录。"; break;
+                            case "AUTH_ACCOUNT_UNSUPPORTED": message = "划词翻译仅支持 Copilot CLI 当前选中的 github.com 用户登录。"; break;
+                            case "AUTH_TOKEN_UNAVAILABLE": message = "无法读取当前账号的 Copilot CLI 凭据，请在 CLI 中重新登录。"; break;
+                            default: message = "读取 Copilot CLI 登录失败，请确认 CLI 登录可用；若 CLI 已升级，请更新划词翻译工具。"; break;
+                        }
+                        throw new InvalidOperationException(message);
+                    }
                     return token;
                 }
             }

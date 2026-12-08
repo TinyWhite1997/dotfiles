@@ -449,6 +449,19 @@ namespace SelectionTranslator
                 File.WriteAllText(helper, "process.stderr.write('SECRET-TOKEN');process.exitCode=1;");
                 try { credentials.ReadTokenAsync(CancellationToken.None).GetAwaiter().GetResult(); throw new Exception("FAIL: auth failure"); }
                 catch (InvalidOperationException error) { Check(!error.Message.Contains("SECRET-TOKEN"), "auth helper errors redact stderr"); }
+                foreach (var errorCase in new[] {
+                    new[] { "AUTH_RUNTIME_LOAD_FAILED", "架构" },
+                    new[] { "AUTH_API_UNSUPPORTED", "接口不受支持" },
+                    new[] { "AUTH_LOGIN_REQUIRED", "未找到" },
+                    new[] { "AUTH_ACCOUNT_UNSUPPORTED", "github.com" },
+                    new[] { "AUTH_TOKEN_UNAVAILABLE", "重新登录" },
+                    new[] { "AUTH_READ_FAILED", "若 CLI 已升级" }
+                })
+                {
+                    File.WriteAllText(helper, "process.stderr.write('" + errorCase[0] + "');process.exitCode=1;");
+                    try { credentials.ReadTokenAsync(CancellationToken.None).GetAwaiter().GetResult(); throw new Exception("FAIL: auth diagnosis"); }
+                    catch (InvalidOperationException error) { Check(error.Message.Contains(errorCase[1]), "auth helper reports " + errorCase[0]); }
+                }
                 File.WriteAllText(helper, "setInterval(()=>{},1000);");
                 using (var cancel = new CancellationTokenSource(500))
                 {
