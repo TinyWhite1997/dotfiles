@@ -47,6 +47,7 @@
     "ctrl-shift-?": "app.help",
     "ctrl-shift-b": "layout.toggle:sidebar",
     "ctrl-shift-n": "space.new",
+    "ctrl-alt-n": "mod.open:worktrunk-space",
     "ctrl-shift-t": "tab.new",
     "ctrl-shift-k": "mod.open:modal-picker",
     "ctrl-shift-p": "app.palette",
