@@ -15,11 +15,6 @@
       path: config/yazi
       relink: true
       create: true
-    ~/AppData/Roaming/worktrunk/config.toml:
-      path: worktrunk/config.toml
-      relink: true
-      force: true
-      create: true
     ~/AppData/Roaming/herdr/config.toml:
       path: herdr/config.toml
       relink: true
