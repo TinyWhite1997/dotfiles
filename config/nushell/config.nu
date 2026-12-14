@@ -40,6 +40,7 @@ source ($config_dir | path join fzf-herdr.nu)
 source ~/.zoxide.nu
 source ~/.worktrunk.nu
 alias wt = git-wt
+alias ghcp = agency copilot -- --model gemini-4-neon --reasoning-effort high --context long_context
 
 const herdr_worktree_opener = path self | path expand | path dirname | path join ../../herdr/plugins/worktrunk-windows/scripts/open.cjs | path expand
 
