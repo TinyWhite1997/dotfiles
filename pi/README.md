@@ -154,11 +154,12 @@ enable automatic single-goal selection. Use fresh task-scoped children rather
 than forks inheriting an active goal transcript until that path is verified.
 
 `herdr-agent-name.ts` uses `HC_TERMINAL_ID` to store the generated name in the
-Core label `herdr.pi.agent_name` and updates Pi's terminal title, which the App's
-agent view uses for each terminal. This avoids the shared App tab name, so agents
-in different panes remain distinguishable. Resumed sessions restore the stored
-name; `/new` and quitting clear it. The extension skips `PI_SUBAGENT_CHILD=1`
-children so they do not rename an inherited parent terminal.
+Core label `herdr.pi.agent_name`, renames the Herdr App tab (`herdr.tab` label)
+via `herdr-app do tab.rename`, and updates Pi's terminal title so the name
+survives Pi's own title refreshes. Resumed sessions restore the stored name;
+`/new` and quitting clear both the Core label and the tab name. The extension
+skips `PI_SUBAGENT_CHILD=1` children so they do not rename an inherited parent
+terminal.
 
 ## Agency MCP (automatic)
 

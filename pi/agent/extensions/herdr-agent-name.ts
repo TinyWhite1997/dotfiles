@@ -2,8 +2,8 @@
  * herdr-agent-name — name the current Herdr App agent from the first prompt.
  *
  * Herdr Core has no API for renaming a running terminal. The extension stores
- * the generated name as a Core label and sets Pi's terminal title, which Herdr
- * App uses to distinguish agents. /new resets the name for the next prompt.
+ * the generated name as a Core label, renames the Herdr App tab (when present),
+ * and sets Pi's terminal title. /new and quit reset both for the next session.
  *
  * Optional environment variables:
  *   PI_HERDR_NAMING_MODEL     Model id (default: gpt-5.6-luna)
@@ -19,6 +19,7 @@ const PROVIDER = process.env.PI_HERDR_NAMING_PROVIDER || "github-copilot";
 const MODEL = process.env.PI_HERDR_NAMING_MODEL || "gpt-5.6-luna";
 const STATUS_KEY = "herdr-agent-name";
 const NAME_LABEL = "herdr.pi.agent_name";
+const TAB_LABEL = "herdr.tab";
 const MAX_NAME_LENGTH = 32;
 
 type CoreTerminal = {
@@ -66,14 +67,25 @@ export default function (pi: ExtensionAPI) {
   if (!terminal) return;
 
   let ownsTerminal = false;
+  let tabId: string | undefined;
   let shouldNameOnNextPrompt = false;
   let namingController: AbortController | undefined;
   let namingTask: Promise<void> | undefined;
 
-  async function storedName(): Promise<string | undefined> {
+  async function terminalLabels(): Promise<Record<string, string>> {
     const result = await pi.exec("hc", ["get", terminal, "--json"], { timeout: 10_000 });
     if (result.code !== 0) throw new Error(result.stderr.trim() || "hc get failed");
-    return parseTerminal(result.stdout).labels?.[NAME_LABEL];
+    return parseTerminal(result.stdout).labels ?? {};
+  }
+
+  async function renameTab(name: string, signal?: AbortSignal) {
+    if (!tabId) return;
+    const result = await pi.exec(
+      "herdr-app",
+      ["do", "tab.rename", JSON.stringify({ id: tabId, name })],
+      { signal, timeout: 10_000 },
+    );
+    if (result.code !== 0) throw new Error(result.stderr.trim() || "herdr-app tab.rename failed");
   }
 
   async function setStoredName(name: string, signal?: AbortSignal) {
@@ -82,11 +94,15 @@ export default function (pi: ExtensionAPI) {
       timeout: 10_000,
     });
     if (result.code !== 0) throw new Error(result.stderr.trim() || "hc label failed");
+    await renameTab(name, signal);
   }
 
   pi.on("session_start", async (event, ctx) => {
     ownsTerminal = ctx.mode === "tui";
     if (!ownsTerminal) return;
+
+    const labels = await terminalLabels();
+    tabId = labels[TAB_LABEL] || undefined;
 
     shouldNameOnNextPrompt = !hasUserPrompt(ctx);
     if (event.reason === "new" || shouldNameOnNextPrompt) {
@@ -95,8 +111,11 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    const name = await storedName();
-    if (name) ctx.ui.setTitle(name);
+    const name = labels[NAME_LABEL];
+    if (name) {
+      await renameTab(name);
+      ctx.ui.setTitle(name);
+    }
   });
 
   pi.on("session_shutdown", async (event) => {

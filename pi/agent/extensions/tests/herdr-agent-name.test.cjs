@@ -26,10 +26,12 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
   });
   const initialize = (await import("../herdr-agent-name.ts")).default;
   const success = { code: 0, stdout: "", stderr: "" };
-  const clearName = ["label", "t3", "herdr.pi.agent_name="];
-  const setName = ["label", "t3", "herdr.pi.agent_name=fix-agent-name"];
+  const clearName = ["hc", ["label", "t3", "herdr.pi.agent_name="]];
+  const setName = ["hc", ["label", "t3", "herdr.pi.agent_name=fix-agent-name"]];
+  const getTerminal = ["hc", ["get", "t3", "--json"]];
+  const renameTab = (name) => ["herdr-app", ["do", "tab.rename", JSON.stringify({ id: "tb1", name })]];
 
-  function setup({ env = {}, branch = [], mode = "tui", storedName, exec } = {}) {
+  function setup({ env = {}, branch = [], mode = "tui", storedName, tabId = "tb1", exec } = {}) {
     process.env = {
       ...originalEnv,
       HC_TERMINAL_ID: "t3",
@@ -61,15 +63,15 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
     initialize({
       on: (event, handler) => events.set(event, handler),
       exec: async (command, args, options) => {
-        assert.equal(command, "hc");
-        calls.push(args);
-        const result = await exec?.(args, options);
+        assert.ok(command === "hc" || command === "herdr-app", `unexpected command: ${command}`);
+        calls.push([command, args]);
+        const result = await exec?.(command, args, options);
         if (result) return result;
-        if (args[0] === "get") {
-          return {
-            ...success,
-            stdout: JSON.stringify({ labels: storedName ? { "herdr.pi.agent_name": storedName } : {} }),
-          };
+        if (command === "hc" && args[0] === "get") {
+          const labels = {};
+          if (storedName) labels["herdr.pi.agent_name"] = storedName;
+          if (tabId) labels["herdr.tab"] = tabId;
+          return { ...success, stdout: JSON.stringify({ labels }) };
         }
         return success;
       },
@@ -88,15 +90,15 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
     };
   }
 
-  await t.test("new clears the Core name, restores Pi's title, and names only the first user prompt", async () => {
+  await t.test("new clears the Core name and tab name, restores Pi's title, and names only the first user prompt", async () => {
     const h = setup();
     await h.emit("session_start", "new");
-    assert.deepEqual(h.calls, [clearName]);
+    assert.deepEqual(h.calls, [getTerminal, clearName, renameTab("")]);
     assert.deepEqual(h.titles, ["π - dotfiles"]);
 
     await h.emit("before_agent_start");
     assert.match(await h.named, /renamed to fix-agent-name/);
-    assert.deepEqual(h.calls.at(-1), setName);
+    assert.deepEqual(h.calls.slice(-2), [setName, renameTab("fix-agent-name")]);
     assert.deepEqual(h.titles, ["π - dotfiles", "fix-agent-name"]);
 
     const count = h.calls.length;
@@ -104,40 +106,49 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
     assert.equal(h.calls.length, count);
   });
 
-  await t.test("resume restores the stored Core name", async () => {
+  await t.test("resume restores the stored Core name and tab name", async () => {
     const h = setup({
       branch: [{ type: "message", message: { role: "user" } }],
       storedName: "existing-task",
     });
     await h.emit("session_start", "resume");
-    assert.deepEqual(h.calls, [["get", "t3", "--json"]]);
+    assert.deepEqual(h.calls, [getTerminal, renameTab("existing-task")]);
     assert.deepEqual(h.titles, ["existing-task"]);
     await h.emit("before_agent_start");
-    assert.deepEqual(h.calls, [["get", "t3", "--json"]]);
+    assert.deepEqual(h.calls, [getTerminal, renameTab("existing-task")]);
   });
 
-  await t.test("a fresh startup clears a stale Core name", async () => {
+  await t.test("a fresh startup clears a stale Core name and tab name", async () => {
     const h = setup({ storedName: "old-task" });
     await h.emit("session_start", "startup");
-    assert.deepEqual(h.calls, [clearName]);
+    assert.deepEqual(h.calls, [getTerminal, clearName, renameTab("")]);
     assert.deepEqual(h.titles, ["π - dotfiles"]);
+  });
+
+  await t.test("skips tab rename when terminal has no herdr.tab label", async () => {
+    const h = setup({ tabId: "" });
+    await h.emit("session_start", "startup");
+    assert.deepEqual(h.calls, [getTerminal, clearName]);
+    await h.emit("before_agent_start");
+    assert.match(await h.named, /renamed to fix-agent-name/);
+    assert.deepEqual(h.calls.at(-1), setName);
   });
 
   await t.test("custom turns do not consume the first user prompt", async () => {
     const h = setup();
     await h.emit("session_start", "startup");
     await h.emit("before_agent_start", undefined, { messageType: "custom", prompt: undefined });
-    assert.deepEqual(h.calls, [clearName]);
+    assert.deepEqual(h.calls, [getTerminal, clearName, renameTab("")]);
     await h.emit("before_agent_start");
     assert.match(await h.named, /renamed to fix-agent-name/);
-    assert.deepEqual(h.calls.at(-1), setName);
+    assert.deepEqual(h.calls.slice(-2), [setName, renameTab("fix-agent-name")]);
   });
 
-  await t.test("quit clears the stored Core name", async () => {
+  await t.test("quit clears the stored Core name and tab name", async () => {
     const h = setup();
     await h.emit("session_start", "startup");
     await h.emit("session_shutdown", "quit");
-    assert.deepEqual(h.calls, [clearName, clearName]);
+    assert.deepEqual(h.calls, [getTerminal, clearName, renameTab(""), clearName, renameTab("")]);
   });
 
   await t.test("reload, resume, and fork do not clear the stored name", async () => {
@@ -148,7 +159,7 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
       });
       await h.emit("session_start", reason);
       await h.emit("session_shutdown", reason);
-      assert.deepEqual(h.calls, [["get", "t3", "--json"]], reason);
+      assert.deepEqual(h.calls, [getTerminal, renameTab("existing-task")], reason);
     }
   });
 
@@ -167,17 +178,17 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
     }
   });
 
-  await t.test("Core lookup and label errors are surfaced", async () => {
+  await t.test("Core lookup, label, and tab rename errors are surfaced", async () => {
     const lookup = setup({
       branch: [{ type: "message", message: { role: "user" } }],
-      exec: (args) => args[0] === "get"
+      exec: (command, args) => command === "hc" && args[0] === "get"
         ? { ...success, code: 1, stderr: "terminal unavailable" }
         : undefined,
     });
     await assert.rejects(lookup.emit("session_start", "resume"), /terminal unavailable/);
 
     const label = setup({
-      exec: (args) => args[0] === "label" && args[2].endsWith("fix-agent-name")
+      exec: (command, args) => command === "hc" && args[0] === "label" && args[2].endsWith("fix-agent-name")
         ? { ...success, code: 1, stderr: "label unavailable" }
         : undefined,
     });
@@ -185,12 +196,22 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
     await label.emit("before_agent_start");
     assert.match(await label.named, /label unavailable/);
     assert.deepEqual(label.titles, ["π - dotfiles"]);
+
+    const tab = setup({
+      exec: (command, args) => command === "herdr-app" && args[2]?.includes("fix-agent-name")
+        ? { ...success, code: 1, stderr: "app unavailable" }
+        : undefined,
+    });
+    await tab.emit("session_start", "startup");
+    await tab.emit("before_agent_start");
+    assert.match(await tab.named, /app unavailable/);
+    assert.deepEqual(tab.titles, ["π - dotfiles"]);
   });
 
   await t.test("invalid Core JSON is surfaced", async () => {
     const h = setup({
       branch: [{ type: "message", message: { role: "user" } }],
-      exec: (args) => args[0] === "get" ? { ...success, stdout: "not JSON" } : undefined,
+      exec: (command, args) => command === "hc" && args[0] === "get" ? { ...success, stdout: "not JSON" } : undefined,
     });
     await assert.rejects(h.emit("session_start", "resume"), /invalid JSON/);
   });
@@ -199,8 +220,8 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
     const h = setup({
-      exec: async (args, options) => {
-        if (args[0] === "label" && args[2].endsWith("fix-agent-name")) {
+      exec: async (command, args, options) => {
+        if (command === "hc" && args[0] === "label" && args[2].endsWith("fix-agent-name")) {
           started.resolve(options.signal);
           await release.promise; // Simulate a command completing despite cancellation.
         }
@@ -211,10 +232,10 @@ test("Herdr App agent naming lifecycle", { timeout: 5000 }, async (t) => {
     const signal = await started.promise;
     const stopping = h.emit("session_shutdown", "quit");
     assert.equal(signal.aborted, true);
-    assert.equal(h.calls.filter((args) => args[0] === "label").length, 2);
+    assert.equal(h.calls.filter(([cmd, args]) => cmd === "hc" && args[0] === "label").length, 2);
     release.resolve();
     await stopping;
-    assert.deepEqual(h.calls.at(-1), clearName);
+    assert.deepEqual(h.calls.slice(-2), [clearName, renameTab("")]);
     assert.equal(h.titles.includes("fix-agent-name"), false);
   });
 });
