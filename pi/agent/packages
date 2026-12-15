@@ -1,5 +1,7 @@
 # Generated from Pi settings. Use pi install / pi remove, then commit.
 npm:@dietrichgebert/ponytail
 npm:@ff-labs/pi-fff
-npm:pi-fabric
 npm:pi-goal-x@0.32.3
+npm:@juicesharp/rpiv-todo
+npm:billion-context
+npm:pi-toolcalls
