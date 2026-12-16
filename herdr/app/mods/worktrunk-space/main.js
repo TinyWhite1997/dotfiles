@@ -53,7 +53,14 @@ export default class WorktrunkSpace extends View {
   async create() {
     // Worktrunk is git-wt on Windows; wt there belongs to Windows Terminal.
     const command = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(this.folder) ? "git-wt" : "wt";
-    await this.execute(command, ["switch", "-c", this.branch, "--base", "^", "--no-cd", "--yes"]);
+    const base = (await this.execute(command, ["config", "state", "default-branch"])).trim();
+    const [remote, ref] = (await this.execute("git", [
+      "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", `refs/heads/${base}`,
+    ])).trim().split("\0");
+    if (!remote || !ref) throw new Error(`Default branch ${base} needs a remote upstream before creating a worktree.`);
+    await this.execute("git", ["fetch", "--no-tags", remote, ref]);
+    const commit = (await this.execute("git", ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim();
+    await this.execute(command, ["switch", "-c", this.branch, "--base", commit, "--no-cd", "--yes"]);
     const list = await this.execute("git", ["worktree", "list", "--porcelain", "-z"]);
     const fields = list.split("\0\0").map(block => block.split("\0"))
       .find(fields => fields.includes(`branch refs/heads/${this.branch}`));
@@ -68,6 +75,6 @@ export default class WorktrunkSpace extends View {
       .child(div().font_semibold().text_color(t.foreground).child("New Worktrunk space"))
       .child(div().text_color(t.muted).child(this.branch))
       .child(div().text_color(this.error ? t.blocked : t.muted)
-        .child(this.error || `Creating from the default branch on ${this.machine ?? "this computer"}...`));
+        .child(this.error || `Fetching the latest default branch and creating on ${this.machine ?? "this computer"}...`));
   }
 }

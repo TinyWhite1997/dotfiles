@@ -23,11 +23,17 @@ function mod({ machine = null, folder = 'C:\\repo\\nested', checking = false, ex
     run: (...args) => calls.push(JSON.parse(JSON.stringify(args))),
     exec: async (command, args, options) => {
       calls.push(JSON.parse(JSON.stringify([command, args, options])));
-      if (execute) return execute(command, args, options);
+      if (execute) {
+        const result = await execute(command, args, options);
+        if (result !== undefined) return result;
+      }
       return {
         code: 0, stderr: '',
-        stdout: command === 'git'
-          ? `worktree other\0branch refs/heads/main\0\0worktree ${folder}\\new checkout\0branch refs/heads/${view.branch}\0\0`
+        stdout: args[0] === 'config' ? 'main\n'
+          : args[0] === 'for-each-ref' ? 'origin\0refs/heads/main\n'
+          : args[0] === 'rev-parse' ? 'a'.repeat(40) + '\n'
+          : args[0] === 'worktree'
+            ? `worktree other\0branch refs/heads/main\0\0worktree ${folder}\\new checkout\0branch refs/heads/${view.branch}\0\0`
           : '',
       };
     },
@@ -53,7 +59,12 @@ for (const [machine, folder, command] of [
     assert.equal(m.view.error, '');
     assert.match(m.view.branch, /^weikai\/[a-z]+-[a-z]+-[a-z]+$/);
     assert.deepEqual(m.calls, [
-      [command, ['switch', '-c', m.view.branch, '--base', '^', '--no-cd', '--yes'],
+      [command, ['config', 'state', 'default-branch'], { cwd: folder, on: machine, timeout: 600_000 }],
+      ['git', ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', 'refs/heads/main'],
+        { cwd: folder, on: machine, timeout: 600_000 }],
+      ['git', ['fetch', '--no-tags', 'origin', 'refs/heads/main'], { cwd: folder, on: machine, timeout: 600_000 }],
+      ['git', ['rev-parse', '--verify', 'FETCH_HEAD^{commit}'], { cwd: folder, on: machine, timeout: 600_000 }],
+      [command, ['switch', '-c', m.view.branch, '--base', 'a'.repeat(40), '--no-cd', '--yes'],
         { cwd: folder, on: machine, timeout: 600_000 }],
       ['git', ['worktree', 'list', '--porcelain', '-z'], { cwd: folder, on: machine, timeout: 600_000 }],
       ['space.new', { name: m.view.branch, folder: `${folder}\\new checkout`, machine: machine ?? '', focus: true }],
@@ -68,7 +79,7 @@ test('captures the source machine and live folder before focus changes', async (
   await m.done();
   assert.equal(m.calls[0][2].on, 'remote');
   assert.equal(m.calls[0][2].cwd, 'C:\\repo\\nested');
-  assert.equal(m.calls[2][1].machine, 'remote');
+  assert.equal(m.calls.find(call => call[0] === 'space.new')[1].machine, 'remote');
 });
 
 test('uses a terminal in the source space when an overlay has no focused cwd', async () => {
@@ -110,28 +121,52 @@ test('surfaces Git failures and missing checkout results without creating a spac
     { code: 1, stdout: '', stderr: 'git failed' },
     { code: 0, stdout: 'worktree other\0branch refs/heads/main\0\0', stderr: '' },
   ]) {
-    const m = mod({ execute: async command => command === 'git' ? result : { code: 0, stdout: '', stderr: '' } });
+    const m = mod({ execute: async (_command, args) => args[0] === 'worktree' ? result : undefined });
     await m.done();
     assert.match(m.view.error, /git failed|could not find its worktree/);
-    assert.equal(m.calls.length, 2);
+    assert.equal(m.calls.length, 6);
+  }
+});
+
+test('fetches the default branch upstream even when its remote and branch names differ', async () => {
+  const m = mod({ execute: async (_command, args) => {
+    if (args[0] === 'for-each-ref') return { code: 0, stdout: 'company\0refs/heads/stable\n', stderr: '' };
+  } });
+  await m.done();
+  assert.equal(m.view.error, '');
+  assert.deepEqual(m.calls[2][1], ['fetch', '--no-tags', 'company', 'refs/heads/stable']);
+});
+
+test('stops before creating a branch when fetching fails or the default branch has no upstream', async () => {
+  for (const [step, result, error] of [
+    ['fetch', { code: 1, stdout: '', stderr: 'network unavailable' }, /network unavailable/],
+    ['for-each-ref', { code: 0, stdout: '\0\n', stderr: '' }, /needs a remote upstream/],
+  ]) {
+    const m = mod({ execute: async (_command, args) => args[0] === step ? result : undefined });
+    await m.done();
+    assert.match(m.view.error, error);
+    assert.equal(m.calls.at(-1)[1][0], step);
+    assert.equal(m.calls.some(call => call[1]?.[0] === 'switch' || call[0] === 'space.new'), false);
   }
 });
 
 test('reads the exact checkout path, including spaces, Unicode and newlines', async () => {
   const path = '/tmp/worktrees/a space/\u4e2d\u6587\ncheckout';
-  const m = mod({ folder: '/tmp/repo', execute: async command => ({
+  const m = mod({ folder: '/tmp/repo', execute: async (_command, args) => args[0] === 'worktree' ? ({
     code: 0, stderr: '',
-    stdout: command === 'git' ? `worktree ${path}\0branch refs/heads/${m.view.branch}\0\0` : '',
-  }) });
+    stdout: `worktree ${path}\0branch refs/heads/${m.view.branch}\0\0`,
+  }) : undefined });
   await m.done();
-  assert.equal(m.calls[2][1].folder, path);
+  assert.equal(m.calls.find(call => call[0] === 'space.new')[1].folder, path);
 });
 
-test('real Worktrunk creates from the default branch, not the current branch', async () => {
+test('real Worktrunk fetches the latest default branch without changing local branches', async () => {
   const root = mkdtempSync(join(tmpdir(), 'herdr-worktrunk-'));
   const config = join(root, 'config.toml');
   const checkout = join(root, 'new checkout');
   const repo = join(root, 'repo');
+  const remote = join(root, 'remote.git');
+  const publisher = join(root, 'publisher');
   function git(args, cwd = repo) {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
     if (result.error) throw result.error;
@@ -142,9 +177,17 @@ test('real Worktrunk creates from the default branch, not the current branch', a
     git(['init', '-b', 'trunk', repo], root);
     git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'base']);
     const base = git(['rev-parse', 'HEAD']);
+    git(['init', '--bare', '-b', 'trunk', remote], root);
+    git(['remote', 'add', 'company', remote]);
+    git(['push', '-u', 'company', 'trunk']);
     git(['switch', '-c', 'feature']);
     git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'feature']);
+    const feature = git(['rev-parse', 'HEAD']);
     git(['config', 'worktrunk.default-branch', 'trunk']);
+    git(['clone', remote, publisher], root);
+    git(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'remote update'], publisher);
+    const latest = git(['rev-parse', 'HEAD'], publisher);
+    git(['push', 'origin', 'trunk'], publisher);
     writeFileSync(config, `worktree-path = ${JSON.stringify(checkout.replace(/\\/g, '/'))}\n`);
     const m = mod({ folder: repo, execute: async (command, args, options) => {
       const result = spawnSync(command, command === 'git' ? args : ['--config', config, ...args],
@@ -154,9 +197,11 @@ test('real Worktrunk creates from the default branch, not the current branch', a
     } });
     await m.done();
     assert.equal(m.view.error, '');
-    assert.equal(git(['rev-parse', m.view.branch]), base);
+    assert.equal(git(['rev-parse', m.view.branch]), latest);
+    assert.equal(git(['rev-parse', 'trunk']), base);
+    assert.equal(git(['rev-parse', 'HEAD']), feature);
     assert.equal(git(['branch', '--show-current']), 'feature');
-    assert.equal(m.calls[2][1].folder.replace(/\\/g, '/'), checkout.replace(/\\/g, '/'));
+    assert.equal(m.calls.find(call => call[0] === 'space.new')[1].folder.replace(/\\/g, '/'), checkout.replace(/\\/g, '/'));
     assert.equal(git(['branch', '--show-current'], checkout), m.view.branch);
   } finally {
     rmSync(root, { recursive: true, force: true });
