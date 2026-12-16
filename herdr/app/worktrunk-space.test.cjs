@@ -9,11 +9,19 @@ const vm = require('node:vm');
 function mod({ machine = null, folder = 'C:\\repo\\nested', checking = false, execute, world, cwd = folder } = {}) {
   const calls = [];
   const tasks = [];
+  const events = {};
+  let value = '';
   const space = { id: 'source', machine, folder: 'stale-folder', tabs: [{ id: 'tab' }], active: true };
   let focus = { space: 'source', tab: 'tab', cwd };
   const element = () => new Proxy({}, { get: () => () => element() });
   const context = vm.createContext({
-    View: class {}, div: element, v_flex: element, theme: () => ({}),
+    View: class {}, div: element, v_flex: element, h_flex: element, theme: () => ({}),
+    Input: { new: element },
+    InputState: { new: () => ({
+      on(event, handler) { events[event] = handler; },
+      value: () => value,
+      focus() {},
+    }) },
     checking: () => checking,
     spaces: () => world ?? [space],
     focused: () => focus,
@@ -43,8 +51,18 @@ function mod({ machine = null, folder = 'C:\\repo\\nested', checking = false, ex
     .replace('export default class WorktrunkSpace', 'globalThis.WorktrunkSpace = class WorktrunkSpace');
   vm.runInContext(source, context);
   const view = new context.WorktrunkSpace();
-  view.init({}, { spawn: fn => tasks.push(Promise.resolve().then(() => fn({ notify() {} }))) });
-  return { view, calls, done: () => Promise.all(tasks), focus: value => { focus = value; } };
+  const cx = {
+    notify() {},
+    focus_handle: () => ({ focus() {} }),
+    timer: { after() {} },
+    spawn: fn => tasks.push(Promise.resolve().then(() => fn(cx))),
+  };
+  view.init({}, cx);
+  return {
+    view, calls, done: () => Promise.all(tasks), focus: value => { focus = value; },
+    type(text) { value = text; events.change({}, cx); },
+    submit() { events.submit({}, cx); },
+  };
 }
 
 for (const [machine, folder, command] of [
@@ -55,9 +73,11 @@ for (const [machine, folder, command] of [
 ]) {
   test(`creates a space on ${machine ?? 'local'} from ${folder}`, async () => {
     const m = mod({ machine, folder });
+    m.type('my-feature');
+    m.submit();
     await m.done();
     assert.equal(m.view.error, '');
-    assert.match(m.view.branch, /^weikai\/[a-z]+-[a-z]+-[a-z]+$/);
+    assert.equal(m.view.branch, 'weikai/my-feature');
     assert.deepEqual(m.calls, [
       [command, ['config', 'state', 'default-branch'], { cwd: folder, on: machine, timeout: 600_000 }],
       ['git', ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', 'refs/heads/main'],
@@ -75,6 +95,8 @@ for (const [machine, folder, command] of [
 
 test('captures the source machine and live folder before focus changes', async () => {
   const m = mod({ machine: 'remote' });
+  m.type('my-feature');
+  m.submit();
   m.focus({ space: 'other', cwd: '/different' });
   await m.done();
   assert.equal(m.calls[0][2].on, 'remote');
@@ -104,6 +126,67 @@ test('checks and missing spaces have no process or space side effects', async ()
   }
 });
 
+test('prefetches while waiting for a nonempty name and does not create automatically', async () => {
+  const m = mod();
+  await m.done();
+  assert.equal(m.view.error, '');
+  assert.equal(m.calls.length, 4);
+  m.type('   ');
+  m.submit();
+  await m.done();
+  assert.match(m.view.error, /Enter a branch name/);
+  assert.equal(m.calls.length, 4);
+  m.type('  chosen/name  ');
+  m.submit();
+  m.submit();
+  await m.done();
+  assert.equal(m.view.branch, 'weikai/chosen/name');
+  assert.equal(m.view.error, '');
+  assert.equal(m.calls.filter(call => call[1]?.[0] === 'fetch').length, 1);
+  assert.equal(m.calls.filter(call => call[1]?.[0] === 'switch').length, 1);
+});
+
+test('Enter during fetching queues the chosen name until the latest commit is ready', async () => {
+  let finishFetch;
+  const fetch = new Promise(resolve => { finishFetch = resolve; });
+  const m = mod({ execute: async (_command, args) => args[0] === 'fetch' ? fetch : undefined });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(m.calls.at(-1)[1][0], 'fetch');
+  m.submit();
+  assert.match(m.view.error, /Enter a branch name/);
+  m.type('queued-feature');
+  assert.equal(m.view.error, '');
+  m.submit();
+  m.submit();
+  assert.equal(m.view.busy, true);
+  assert.equal(m.calls.some(call => call[1]?.[0] === 'switch'), false);
+  finishFetch({ code: 0, stdout: '', stderr: '' });
+  await m.done();
+  assert.equal(m.view.error, '');
+  assert.equal(m.calls.find(call => call[0] === 'space.new')[1].name, 'weikai/queued-feature');
+  assert.equal(m.calls.filter(call => call[1]?.[0] === 'switch').length, 1);
+});
+
+test('allows editing and resubmitting after Worktrunk rejects a name without fetching again', async () => {
+  const m = mod({ execute: async (_command, args) => {
+    if (args[0] === 'switch' && args[2] === 'weikai/bad name') {
+      return { code: 1, stdout: '', stderr: 'invalid branch name' };
+    }
+  } });
+  m.type('bad name');
+  m.submit();
+  await m.done();
+  assert.match(m.view.error, /invalid branch name/);
+  assert.equal(m.view.busy, false);
+  assert.equal(m.calls.some(call => call[0] === 'space.new'), false);
+  m.type('good-name');
+  m.submit();
+  await m.done();
+  assert.equal(m.view.error, '');
+  assert.equal(m.calls.find(call => call[0] === 'space.new')[1].name, 'weikai/good-name');
+  assert.equal(m.calls.filter(call => call[1]?.[0] === 'fetch').length, 1);
+});
+
 test('surfaces Worktrunk failures without creating a space or running more commands', async () => {
   for (const execute of [
     async () => ({ code: 1, stdout: '', stderr: 'default branch not found' }),
@@ -122,6 +205,8 @@ test('surfaces Git failures and missing checkout results without creating a spac
     { code: 0, stdout: 'worktree other\0branch refs/heads/main\0\0', stderr: '' },
   ]) {
     const m = mod({ execute: async (_command, args) => args[0] === 'worktree' ? result : undefined });
+    m.type('my-feature');
+    m.submit();
     await m.done();
     assert.match(m.view.error, /git failed|could not find its worktree/);
     assert.equal(m.calls.length, 6);
@@ -143,6 +228,8 @@ test('stops before creating a branch when fetching fails or the default branch h
     ['for-each-ref', { code: 0, stdout: '\0\n', stderr: '' }, /needs a remote upstream/],
   ]) {
     const m = mod({ execute: async (_command, args) => args[0] === step ? result : undefined });
+    m.type('my-feature');
+    m.submit();
     await m.done();
     assert.match(m.view.error, error);
     assert.equal(m.calls.at(-1)[1][0], step);
@@ -156,6 +243,8 @@ test('reads the exact checkout path, including spaces, Unicode and newlines', as
     code: 0, stderr: '',
     stdout: `worktree ${path}\0branch refs/heads/${m.view.branch}\0\0`,
   }) : undefined });
+  m.type('my-feature');
+  m.submit();
   await m.done();
   assert.equal(m.calls.find(call => call[0] === 'space.new')[1].folder, path);
 });
@@ -195,6 +284,11 @@ test('real Worktrunk fetches the latest default branch without changing local br
       if (result.error) throw result.error;
       return { code: result.status, stdout: result.stdout, stderr: result.stderr };
     } });
+    await m.done();
+    assert.equal(m.view.error, '');
+    assert.equal(m.calls.some(call => call[1]?.[0] === 'switch' || call[0] === 'space.new'), false);
+    m.type('my-feature');
+    m.submit();
     await m.done();
     assert.equal(m.view.error, '');
     assert.equal(git(['rev-parse', m.view.branch]), latest);

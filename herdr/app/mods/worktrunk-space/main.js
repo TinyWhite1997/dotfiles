@@ -1,26 +1,25 @@
 import { View, div } from "gpui-kit";
-import { v_flex } from "gpui-base";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { checking, closeOverlay, exec, focused, panes, props, run, spaces, theme } from "herdr";
-
-const ADJECTIVES = [
-  "amber", "bold", "bright", "calm", "clear", "cool", "crisp", "eager",
-  "fair", "fast", "gentle", "glad", "golden", "grand", "green", "happy",
-  "keen", "kind", "light", "lively", "lucky", "merry", "mild", "neat",
-  "quiet", "rapid", "silver", "soft", "sunny", "swift", "warm", "wise",
-];
-const NOUNS = [
-  "badger", "birch", "brook", "cedar", "cloud", "coral", "crane", "dawn",
-  "deer", "dune", "elm", "falcon", "fern", "finch", "forest", "fox",
-  "grove", "heron", "hill", "lake", "lark", "leaf", "maple", "meadow",
-  "moon", "otter", "owl", "pine", "river", "robin", "star", "willow",
-];
 
 export default class WorktrunkSpace extends View {
   init(_props, cx) {
+    const focus = focused();
     this.error = "";
     this.branch = "";
+    this.commit = null;
+    this.fetching = false;
+    this.busy = false;
+    this.input = InputState.new({ placeholder: "branch-name" });
+    this.input.on("change", (_event, cx) => {
+      if (this.fetching || this.commit) this.error = "";
+      cx.notify();
+    });
+    this.input.on("submit", (_event, cx) => this.submit(cx));
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    this.input.focus();
     if (checking()) return;
-    const focus = focused();
     const space = spaces().find(space => space.id === focus?.space) ?? spaces().find(space => space.active);
     if (!space) {
       this.error = "Select a space in a Git repository first.";
@@ -31,17 +30,48 @@ export default class WorktrunkSpace extends View {
     this.folder = (focus?.space === space.id && focus.cwd)
       || panes().find(pane => tabs.has(pane.tab) && pane.cwd)?.cwd
       || space.folder;
-    this.branch = "weikai/" + [ADJECTIVES, NOUNS, NOUNS]
-      .map(words => words[Math.floor(Math.random() * words.length)]).join("-");
+    // Worktrunk is git-wt on Windows; wt there belongs to Windows Terminal.
+    this.command = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(this.folder) ? "git-wt" : "wt";
+    this.fetching = true;
+    cx.timer.after(100, () => this.input.focus());
     cx.spawn(async (cx) => {
       try {
-        await this.create();
-        closeOverlay(props().overlay);
+        this.commit = await this.prepare();
       } catch (error) {
         this.error = String(error);
-        cx.notify();
+        this.busy = false;
       }
+      this.fetching = false;
+      if (this.commit && this.busy) await this.work(cx);
+      cx.notify();
     });
+  }
+
+  submit(cx) {
+    if (this.busy || (!this.fetching && !this.commit)) return;
+    const suffix = this.input.value().trim();
+    if (!suffix) {
+      this.error = "Enter a branch name after weikai/.";
+      cx.notify();
+      return;
+    }
+    this.branch = `weikai/${suffix}`;
+    this.busy = true;
+    this.error = "";
+    cx.notify();
+    if (!this.fetching) cx.spawn(async (cx) => this.work(cx));
+  }
+
+  async work(cx) {
+    try {
+      await this.create();
+      closeOverlay(props().overlay);
+    } catch (error) {
+      this.error = String(error);
+      this.busy = false;
+      this.input.focus();
+    }
+    cx.notify();
   }
 
   async execute(command, args) {
@@ -50,17 +80,18 @@ export default class WorktrunkSpace extends View {
     return result.stdout;
   }
 
-  async create() {
-    // Worktrunk is git-wt on Windows; wt there belongs to Windows Terminal.
-    const command = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(this.folder) ? "git-wt" : "wt";
-    const base = (await this.execute(command, ["config", "state", "default-branch"])).trim();
+  async prepare() {
+    const base = (await this.execute(this.command, ["config", "state", "default-branch"])).trim();
     const [remote, ref] = (await this.execute("git", [
       "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", `refs/heads/${base}`,
     ])).trim().split("\0");
     if (!remote || !ref) throw new Error(`Default branch ${base} needs a remote upstream before creating a worktree.`);
     await this.execute("git", ["fetch", "--no-tags", remote, ref]);
-    const commit = (await this.execute("git", ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim();
-    await this.execute(command, ["switch", "-c", this.branch, "--base", commit, "--no-cd", "--yes"]);
+    return (await this.execute("git", ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim();
+  }
+
+  async create() {
+    await this.execute(this.command, ["switch", "-c", this.branch, "--base", this.commit, "--no-cd", "--yes"]);
     const list = await this.execute("git", ["worktree", "list", "--porcelain", "-z"]);
     const fields = list.split("\0\0").map(block => block.split("\0"))
       .find(fields => fields.includes(`branch refs/heads/${this.branch}`));
@@ -71,10 +102,28 @@ export default class WorktrunkSpace extends View {
 
   render() {
     const t = theme();
-    return v_flex().p(20).gap(12).bg(t.popover).text_size(13)
+    const disabled = this.busy || (!this.fetching && !this.commit);
+    return v_flex().id("worktrunk-space").track_focus(this.handle)
+      .on_key_down((event, cx) => {
+        if (event.key === "escape") {
+          closeOverlay(props().overlay);
+          cx.stop_propagation();
+        }
+      })
+      .p(20).gap(12).bg(t.popover).text_size(13)
       .child(div().font_semibold().text_color(t.foreground).child("New Worktrunk space"))
-      .child(div().text_color(t.muted).child(this.branch))
+      .child(h_flex().h(38).px(10).gap(2).items_center().rounded(8).border_1().border_color(t.input).bg(t.background)
+        .child(div().text_color(t.muted).child("weikai/"))
+        .child(Input.new(this.input).flex_1().h_full().text_color(t.foreground).disabled(disabled)))
       .child(div().text_color(this.error ? t.blocked : t.muted)
-        .child(this.error || `Fetching the latest default branch and creating on ${this.machine ?? "this computer"}...`));
+        .child(this.error || (this.fetching
+          ? `Fetching the latest default branch on ${this.machine ?? "this computer"}...`
+          : this.busy ? `Creating ${this.branch}...` : "Default branch updated. Enter a name to create.")))
+      .child(h_flex().items_center().justify_between()
+        .child(div().text_size(11).text_color(t.dim).child("Enter: create  Esc: cancel"))
+        .child(div().id("create-worktrunk-space").px(14).py(7).rounded(6).bg(t.solid).text_color(t.solid_foreground)
+          .disabled(disabled).opacity(disabled ? 0.5 : 1).cursor_pointer()
+          .on_click((_event, cx) => this.submit(cx))
+          .child(this.busy ? (this.fetching ? "Waiting..." : "Creating...") : "Create")));
   }
 }
