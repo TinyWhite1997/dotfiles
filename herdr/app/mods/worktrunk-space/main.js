@@ -86,16 +86,25 @@ export default class WorktrunkSpace extends View {
       "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", `refs/heads/${base}`,
     ])).trim().split("\0");
     if (!remote || !ref) throw new Error(`Default branch ${base} needs a remote upstream before creating a worktree.`);
-    await this.execute("git", ["fetch", "--no-tags", remote, ref]);
-    return (await this.execute("git", ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])).trim();
+    const folder = await this.worktree(base);
+    if (folder) {
+      await this.execute("git", ["-C", folder, "pull", "--ff-only", "--no-tags", remote, ref]);
+    } else {
+      await this.execute("git", ["fetch", "--no-tags", remote, `${ref}:refs/heads/${base}`]);
+    }
+    return (await this.execute("git", ["rev-parse", "--verify", `refs/heads/${base}^{commit}`])).trim();
+  }
+
+  async worktree(branch) {
+    const list = await this.execute("git", ["worktree", "list", "--porcelain", "-z"]);
+    const fields = list.split("\0\0").map(block => block.split("\0"))
+      .find(fields => fields.includes(`branch refs/heads/${branch}`));
+    return fields?.find(field => field.startsWith("worktree "))?.slice(9);
   }
 
   async create() {
     await this.execute(this.command, ["switch", "-c", this.branch, "--base", this.commit, "--no-cd", "--yes"]);
-    const list = await this.execute("git", ["worktree", "list", "--porcelain", "-z"]);
-    const fields = list.split("\0\0").map(block => block.split("\0"))
-      .find(fields => fields.includes(`branch refs/heads/${this.branch}`));
-    const folder = fields?.find(field => field.startsWith("worktree "))?.slice(9);
+    const folder = await this.worktree(this.branch);
     if (!folder) throw new Error(`Created ${this.branch}, but could not find its worktree directory.`);
     run("space.new", { name: this.branch, folder, machine: this.machine ?? "", focus: true });
   }
@@ -117,8 +126,8 @@ export default class WorktrunkSpace extends View {
         .child(Input.new(this.input).flex_1().h_full().text_color(t.foreground).disabled(disabled)))
       .child(div().text_color(this.error ? t.blocked : t.muted)
         .child(this.error || (this.fetching
-          ? `Fetching the latest default branch on ${this.machine ?? "this computer"}...`
-          : this.busy ? `Creating ${this.branch}...` : "Default branch updated. Enter a name to create.")))
+          ? `Updating the local default branch on ${this.machine ?? "this computer"}...`
+          : this.busy ? `Creating ${this.branch}...` : "Local default branch updated. Enter a name to create.")))
       .child(h_flex().items_center().justify_between()
         .child(div().text_size(11).text_color(t.dim).child("Enter: create  Esc: cancel"))
         .child(div().id("create-worktrunk-space").px(14).py(7).rounded(6).bg(t.solid).text_color(t.solid_foreground)
