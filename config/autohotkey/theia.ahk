@@ -1,3 +1,6 @@
 #Requires AutoHotkey v2.0
 
-^+!#t::SendText "@Theia"
+^+!#t::{
+    SendText "@Theia"
+    Send "{Esc}"
+}
