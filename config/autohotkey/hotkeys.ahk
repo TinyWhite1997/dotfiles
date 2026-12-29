@@ -1,6 +1,8 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
+#Include theia.ahk
+
 !h::Send "{Left}"
 !j::Send "{Down}"
 !k::Send "{Up}"

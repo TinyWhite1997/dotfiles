@@ -10,7 +10,7 @@
       "title": "New space from default branch (Worktrunk)",
       "command": "mod.open",
       "args": { "name": "worktrunk-space" },
-      "words": "weikai random branch worktree local remote"
+      "words": "weikai branch name worktree local remote"
     }
   ]
 }
