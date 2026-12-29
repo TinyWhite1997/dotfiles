@@ -21,10 +21,11 @@ Run from PowerShell (7 recommended). The two public entrypoints share `install.p
 - `instructions/work.md`: work-machine guidance and company data-handling requirements.
 - `instructions/personal.md`: personal tasks; keep personal content out of work services.
 
-Dotbot links DeepSeek Harness, Pi, and Copilot directly to the selected source file, at their native user-level paths:
+Dotbot links DeepSeek Harness, Pi, Pi Roam, and Copilot directly to the selected source file, at their native user-level paths:
 
 - `~/.dsh/AGENTS.md`
 - `~/.pi/agent/AGENTS.md`
+- `~/.config/pi/AGENTS.md`
 - `~/.copilot/copilot-instructions.md`
 
 [`install.conf-agents.yaml`](install.conf-agents.yaml) uses Dotbot's native `path: instructions/${DOTFILES_PROFILE}.md` expansion. The Windows installer sets this variable to its validated profile for the installation and restores the previous environment afterward. Both full installation and `-AgentsOnly` run this YAML. There are no generated guidance copies or duplicated work/personal YAML files.

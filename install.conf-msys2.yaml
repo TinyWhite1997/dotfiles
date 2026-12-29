@@ -31,6 +31,11 @@
       relink: true
       create: true
       backup: true
+    D:/.config/pi/AGENTS.md:
+      path: instructions/${DOTFILES_PROFILE}.md
+      relink: true
+      create: true
+      backup: true
     D:/.pi/agent/pi-goal-x-settings.json:
       path: pi/agent/pi-goal-x-settings.json
       relink: true

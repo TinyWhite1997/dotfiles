@@ -10,6 +10,11 @@
       create: true
       relink: true
       backup: true
+    ~/.config/pi/AGENTS.md:
+      path: instructions/${DOTFILES_PROFILE}.md
+      create: true
+      relink: true
+      backup: true
     ~/.copilot/copilot-instructions.md:
       path: instructions/${DOTFILES_PROFILE}.md
       create: true
